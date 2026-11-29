@@ -235,6 +235,8 @@ export function performTransition(el, stages) {
     // immediately run the rest of the transition.
     let interrupted, reachedBefore, reachedEnd
 
+    let hold = holdNextTicks(el)
+
     let finish = once(() => {
         mutateDom(() => {
             interrupted = true
@@ -243,9 +245,9 @@ export function performTransition(el, stages) {
 
             if (! reachedEnd) {
                 stages.end()
-
-                releaseNextTicks()
             }
+
+            releaseNextTicks(hold)
 
             stages.after()
 
@@ -258,6 +260,7 @@ export function performTransition(el, stages) {
 
     el._x_transitioning = {
         beforeCancels: [],
+        hold,
         beforeCancel(callback) { this.beforeCancels.push(callback) },
         cancel: once(function () { while (this.beforeCancels.length) { this.beforeCancels.shift()() }; finish(); }),
         finish,
@@ -267,8 +270,6 @@ export function performTransition(el, stages) {
         stages.start()
         stages.during()
     })
-
-    holdNextTicks()
 
     requestAnimationFrame(() => {
         if (interrupted) return
@@ -293,7 +294,7 @@ export function performTransition(el, stages) {
                 stages.end()
             })
 
-            releaseNextTicks()
+            releaseNextTicks(hold)
 
             setTimeout(el._x_transitioning.finish, duration + delay)
 

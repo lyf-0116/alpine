@@ -119,6 +119,8 @@ export function initTree(el, walker = walk, intercept = () => {}) {
 
 export function destroyTree(root, walker = walk) {
     walker(root, el => {
+        el._x_transitioning?.cancel()
+
         cleanupElement(el)
         cleanupAttributes(el)
         delete el._x_marker

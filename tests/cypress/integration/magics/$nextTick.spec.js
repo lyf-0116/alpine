@@ -50,3 +50,38 @@ test('$nextTick works with transition',
         get('h2').should(haveText(''))
     }
 )
+
+test('$nextTick releases nested transition callbacks independently',
+    html`
+        <div x-data="{}">
+            <div id="outer" style="height: 100px;">
+                <div id="inner" style="height: 40px;">inner</div>
+            </div>
+        </div>
+    `,
+    ({ then }, reload, window, document) => {
+        then(async () => {
+            let outer = document.querySelector('#outer')
+            let inner = document.querySelector('#inner')
+
+            let transition = (el, height) => window.Alpine.transition(el, window.Alpine.setStyles, {
+                during: {},
+                start: { height: '0px' },
+                end: { height: `${height}px` },
+            })
+
+            window.Alpine.evaluate(outer, `$nextTick(() => { window.outerHeight = $el.style.height })`)
+            transition(outer, 100)
+
+            await new Promise(window.requestAnimationFrame)
+
+            transition(inner, 40)
+            window.Alpine.evaluate(inner, `$nextTick(() => { window.innerHeight = $el.style.height })`)
+
+            await new Promise(resolve => window.setTimeout(resolve, 100))
+
+            expect(window.outerHeight).to.equal('100px')
+            expect(window.innerHeight).to.equal('40px')
+        })
+    }
+)
