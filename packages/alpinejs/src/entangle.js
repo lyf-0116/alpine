@@ -14,8 +14,8 @@ export function entangle({ get: outerGet, set: outerSet }, { get: innerGet, set:
             innerSet(cloneIfObject(outer))
             firstRun = false
         } else {
-            let outerHashLatest = JSON.stringify(outer)
-            let innerHashLatest = JSON.stringify(inner)
+            let outerHashLatest = hashValue(outer)
+            let innerHashLatest = hashValue(inner)
 
             if (outerHashLatest !== outerHash) { // If outer changed...
                 innerSet(cloneIfObject(outer))
@@ -26,8 +26,8 @@ export function entangle({ get: outerGet, set: outerSet }, { get: innerGet, set:
             }
         }
 
-        outerHash = JSON.stringify(outerGet())
-        innerHash = JSON.stringify(innerGet())
+        outerHash = hashValue(outerGet())
+        innerHash = hashValue(innerGet())
     })
 
     return () => {
@@ -39,8 +39,28 @@ export function entangle({ get: outerGet, set: outerSet }, { get: innerGet, set:
     }
 }
 
+// JSON.stringify drops object properties whose value is `undefined` and
+// returns the primitive `undefined` for a top-level `undefined`, so the
+// change detector could not tell an undefined value apart from a deleted
+// key (or from the two other empty states, `null` and `''`). Tag those
+// values while hashing so the comparison stays strict without ever
+// disagreeing with the value that was just synced.
+const UNDEFINED_HASH_TAG = '\u0000alpine:undefined'
+
+function hashValue(value) {
+    return JSON.stringify(value, (key, val) => val === undefined ? UNDEFINED_HASH_TAG : val)
+}
+
 function cloneIfObject(value) {
-    return typeof value === 'object'
-        ? JSON.parse(JSON.stringify(value))
-        : value
+    if (value === null || typeof value !== 'object') return value
+
+    if (Array.isArray(value)) {
+        return value.map(item => cloneIfObject(item))
+    }
+
+    return Object.keys(value).reduce((clone, key) => {
+        clone[key] = cloneIfObject(value[key])
+
+        return clone
+    }, {})
 }

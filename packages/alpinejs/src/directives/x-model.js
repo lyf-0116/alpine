@@ -156,7 +156,16 @@ directive('model', (el, { modifiers, expression }, { effect, cleanup }) => {
         setWithModifiers: addDebounceOrThrottle(modifiers, setValue),
     }
 
+    // Marks that no empty model value has been synced yet, so a remembered
+    // `undefined` is not confused with the default.
+    el._x_modelEmptyState = MODEL_EMPTY_STATE_UNSET
+
     el._x_forceModelUpdate = (value) => {
+        // Remember which empty identity (`undefined`, `null` or `''`) the
+        // model last pushed here, so clearing restores that state instead
+        // of always writing `''`. The memory is attached to the element.
+        if (isEmptyModelValue(value)) el._x_modelEmptyState = value
+
         // If nested model key is undefined, set the default value to empty string.
         if (value === undefined && typeof expression === 'string' && expression.match(/\./)) value = ''
 
@@ -264,10 +273,24 @@ function getInputValue(el, modifiers, event, currentValue) {
             } else if (modifiers.includes('trim')) {
                 return newValue.trim()
             } else {
-                return newValue
+                return resolveClearedEmptyState(el, newValue)
             }
         }
     })
+}
+
+const MODEL_EMPTY_STATE_UNSET = Symbol('x-model-empty-state-unset')
+
+function isEmptyModelValue(value) {
+    return value === undefined || value === null || value === ''
+}
+
+function resolveClearedEmptyState(el, rawValue) {
+    if (rawValue === '' && el._x_modelEmptyState !== MODEL_EMPTY_STATE_UNSET) {
+        return el._x_modelEmptyState
+    }
+
+    return rawValue
 }
 
 function safeParseNumber(rawValue) {

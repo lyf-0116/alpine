@@ -7,10 +7,6 @@ directive('modelable', (el, { expression }, { effect, evaluateLater, cleanup }) 
     let evaluateInnerSet = evaluateLater(`${expression} = __placeholder`)
     let innerSet = val => evaluateInnerSet(() => {}, { scope: { '__placeholder': val }})
 
-    let initialValue = innerGet()
-
-    innerSet(initialValue)
-
     queueMicrotask(() => {
         if (! el._x_model) return
 
