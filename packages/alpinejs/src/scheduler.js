@@ -1,19 +1,23 @@
+import { handleError } from './utils/error'
 
 let flushPending = false
 let flushing = false
 let queue = []
 let lastFlushedIndex = -1
 let queueNeedsSort = false
-let transactionActive = false
+let transactionDepth = 0
 
 export function scheduler (callback) { queueJob(callback) }
 
 export function startTransaction() {
-    transactionActive = true
+    transactionDepth++
 }
 
 export function commitTransaction() {
-    transactionActive = false
+    transactionDepth--
+
+    if (transactionDepth > 0) return
+
     queueFlush()
 }
 
@@ -30,12 +34,16 @@ function queueJob(job) {
 export function dequeueJob(job) {
     let index = queue.indexOf(job)
 
-    if (index !== -1 && index > lastFlushedIndex) queue.splice(index, 1)
+    if (index === -1) return
+
+    if (flushing && index <= lastFlushedIndex) return
+
+    queue = queue.filter(queuedJob => queuedJob !== job)
 }
 
 function queueFlush() {
     if (! flushing && ! flushPending) {
-        if (transactionActive) return  // Block during transaction
+        if (transactionDepth > 0) return  // Block during a transaction
 
         flushPending = true
 
@@ -47,18 +55,25 @@ export function flushJobs() {
     flushPending = false
     flushing = true
 
-    for (let i = 0; i < queue.length; i++) {
-        if (queueNeedsSort) sortPendingJobs(i)
+    try {
+        for (let i = 0; i < queue.length; i++) {
+            if (queueNeedsSort) sortPendingJobs(i)
 
-        queue[i]()
-        lastFlushedIndex = i
+            lastFlushedIndex = i
+
+            try {
+                queue[i]()
+            } catch (error) {
+                handleError(error)
+            }
+        }
+    } finally {
+        queue.length = 0
+        lastFlushedIndex = -1
+        queueNeedsSort = false
+
+        flushing = false
     }
-
-    queue.length = 0
-    lastFlushedIndex = -1
-    queueNeedsSort = false
-
-    flushing = false
 }
 
 function sortPendingJobs(start) {

@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { dequeueJob, flushJobs, scheduler } from '../../packages/alpinejs/src/scheduler'
+import {
+    commitTransaction,
+    dequeueJob,
+    flushJobs,
+    scheduler,
+    startTransaction,
+} from '../../packages/alpinejs/src/scheduler'
+import { setErrorHandler } from '../../packages/alpinejs/src/utils/error'
 
 afterEach(() => flushJobs())
 
@@ -231,5 +238,180 @@ describe('scheduler priorities', () => {
 
             expect(runs, `seed ${seed}`).toEqual(expected)
         }
+    })
+})
+
+describe('transaction depth', () => {
+    it('drains only when the outermost transaction commits', async () => {
+        let runs = []
+
+        startTransaction()
+        scheduler(() => runs.push('outer-before'))
+
+        startTransaction()
+        scheduler(() => runs.push('inner'))
+        commitTransaction()
+
+        expect(runs).toEqual([])
+
+        scheduler(() => runs.push('outer-after'))
+        commitTransaction()
+
+        expect(runs).toEqual([])
+
+        await Promise.resolve()
+        await Promise.resolve()
+
+        expect(runs).toEqual(['outer-before', 'inner', 'outer-after'])
+    })
+
+    it('coalesces three nested transactions into one drain', async () => {
+        let runs = []
+
+        startTransaction()
+        scheduler(() => runs.push('a'))
+        startTransaction()
+        scheduler(() => runs.push('b'))
+        startTransaction()
+        scheduler(() => runs.push('c'))
+
+        commitTransaction()
+        commitTransaction()
+
+        expect(runs).toEqual([])
+
+        commitTransaction()
+
+        await Promise.resolve()
+
+        expect(runs).toEqual(['a', 'b', 'c'])
+    })
+
+    it('keeps writes split around an awaited inner transaction in one drain', async () => {
+        let runs = []
+
+        let outer = (async () => {
+            startTransaction()
+            scheduler(() => runs.push('outer-before'))
+
+            await (async () => {
+                startTransaction()
+                scheduler(() => runs.push('inner'))
+                await Promise.resolve()
+                commitTransaction()
+            })()
+
+            scheduler(() => runs.push('outer-after'))
+            commitTransaction()
+        })()
+
+        await outer
+        await Promise.resolve()
+
+        expect(runs).toEqual(['outer-before', 'inner', 'outer-after'])
+    })
+})
+
+describe('flushJobs error isolation', () => {
+    afterEach(() => setErrorHandler(() => {}))
+
+    it('continues the drain after a throwing job and routes it to handleError', () => {
+        let errors = []
+        setErrorHandler(error => errors.push(error))
+
+        let runs = []
+        scheduler(() => { throw new Error('first boom') })
+        scheduler(() => runs.push('survived'))
+
+        flushJobs()
+
+        expect(runs).toEqual(['survived'])
+        expect(errors.map(error => error.message)).toEqual(['first boom'])
+
+        scheduler(() => runs.push('next-round'))
+        flushJobs()
+
+        expect(runs).toEqual(['survived', 'next-round'])
+    })
+
+    it('survives a throwing job inside a nested transaction drain', async () => {
+        let errors = []
+        setErrorHandler(error => errors.push(error.message))
+
+        let runs = []
+
+        startTransaction()
+        scheduler(() => runs.push('before'))
+        startTransaction()
+        scheduler(() => { throw new Error('tx boom') })
+        scheduler(() => runs.push('after-bad'))
+        commitTransaction()
+        scheduler(() => runs.push('outer-tail'))
+        commitTransaction()
+
+        await Promise.resolve()
+
+        expect(runs).toEqual(['before', 'after-bad', 'outer-tail'])
+        expect(errors).toEqual(['tx boom'])
+
+        scheduler(() => runs.push('round-two'))
+        flushJobs()
+
+        expect(runs).toEqual(['before', 'after-bad', 'outer-tail', 'round-two'])
+    })
+})
+
+describe('dequeueJob identity removal during dispatch', () => {
+    it('keeps the cursor when the running job dequeues itself', () => {
+        let runs = []
+        let self
+        let second = () => runs.push('second')
+        let third = () => runs.push('third')
+
+        self = () => {
+            runs.push('self')
+            dequeueJob(self)
+        }
+
+        scheduler(self)
+        scheduler(second)
+        scheduler(third)
+        flushJobs()
+
+        expect(runs).toEqual(['self', 'second', 'third'])
+    })
+
+    it('removes a pending job by identity while dispatching without dropping neighbors', () => {
+        let runs = []
+        let victim = () => runs.push('victim')
+        let neighbor = () => runs.push('neighbor')
+        let first = () => {
+            runs.push('first')
+            dequeueJob(victim)
+        }
+
+        scheduler(first)
+        scheduler(victim)
+        scheduler(neighbor)
+        flushJobs()
+
+        expect(runs).toEqual(['first', 'neighbor'])
+    })
+
+    it('survives repeated identity dequeues from cleanup during one drain', () => {
+        let runs = []
+        let victims = [0, 1, 2].map(index => () => runs.push(`victim-${index}`))
+        let keep = () => runs.push('keep')
+        let trigger = () => {
+            runs.push('trigger')
+            victims.forEach(victim => dequeueJob(victim))
+        }
+
+        scheduler(trigger)
+        victims.forEach(victim => scheduler(victim))
+        scheduler(keep)
+        flushJobs()
+
+        expect(runs).toEqual(['trigger', 'keep'])
     })
 })
